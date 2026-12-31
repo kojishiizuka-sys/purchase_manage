@@ -1,7 +1,7 @@
 /* 仕入れ・売価 アプリ本体 */
 'use strict';
 
-const VERSION = '1.4.0';
+const VERSION = '1.4.1';
 const LS = {
   get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* 保存できなくても動く */ } }
@@ -101,9 +101,11 @@ function reviewOf(p) {
     const j = judge(margin(p[s.k], last[s.cost]), t[s.kind]);
     if (j === 'lo') lo = true; if (j === 'hi') hi = true;
   });
-  if (lo) flags.push('lo');
-  if (hi) flags.push('hi');
-  return { last, base, flags, changedCount: changed.length };
+  // 「据え置き」「見直し」で確認した後、仕入れ値が変わっていなければ、目標から外れていても出さない
+  // （経営判断で、あえて目標から外れた売価にすることがあるため）。次に仕入れ値が変わったら、また出る
+  const decided = lastDecided >= 0 && !changed.length ? list[lastDecided] : null;
+  if (!decided) { if (lo) flags.push('lo'); if (hi) flags.push('hi'); }
+  return { last, base, flags, changedCount: changed.length, decided, offTarget: lo || hi };
 }
 
 /* ---------------- 通信 ---------------- */
@@ -591,6 +593,8 @@ function renderCalcOut() {
     h += '<div class="alert down">試算の原価で計算しています</div>';
   } else if (cost) {
     h += `<div class="muted">原価は最新の仕入れ（${esc(cost.from.d)}　${esc((sup(cost.from.s) || {}).name || '')}）${cost.from.ex ? '　諸経費 ' + yen(cost.from.ex) + '/袋 込み' : ''}</div>`;
+    const rv = reviewOf(p);
+    if (rv && rv.decided) h += `<div class="chip green">確認済み：${esc(rv.decided.d)} の仕入れで「${esc(rv.decided.dc)}」${rv.offTarget ? '（目標から外れた売価のまま）' : ''}</div>`;
   } else {
     h += '<div class="muted">この商品の仕入れの記録がないため、原価が分かりません</div>';
   }
@@ -821,8 +825,18 @@ function confirmPrice(keep) {
   const ch = changedPrices(p);
   if (!keep && !Object.keys(ch).length) { toast('「新しい売価」に、変える売価を入れてください', true); return; }
   let h = `<h2>${esc(p.name)}</h2>`;
-  h += keep ? '<p>今の売価のまま据え置き、値段の変化を「確認済み」にします。</p>' : `<div class="alert down">売価を変更します<br>${priceLines(p, ch)}</div>`;
-  h += '<div class="actions"><button class="btn sub" data-act="close">戻る</button><button class="btn" id="okPrice">保存する</button></div>';
+  if (keep) {
+    // 目標から外れている売価を並べて、このままでよいかを確かめる
+    const t = baseTargets(p), off = last ? slotsOf(p).filter(s => p[s.k] > 0).map(s => {
+      const m = margin(p[s.k], last[s.cost]); return { s, m, j: judge(m, t[s.kind]), tg: t[s.kind] };
+    }).filter(x => x.j === 'lo' || x.j === 'hi') : [];
+    h += '<p>今の売価のまま据え置き、「確認済み」にします。</p>';
+    if (off.length) {
+      h += `<div class="alert up">次の売価は、目標の利益率から外れています。<br>${off.map(x => `${x.s.lab} ${yen(p[x.s.k])}　利益率 <b>${pct(x.m)}</b>（目標 ${pct(x.tg)}）`).join('<br>')}</div>
+        <p>このままの売価にして、「見直し」タブから外しますか？<br><span class="muted">次に仕入れ値が変わったら、また「見直し」タブに出ます。</span></p>`;
+    } else h += '<p class="muted">「見直し」タブから外れます。次に仕入れ値が変わったら、また出ます。</p>';
+  } else h += `<div class="alert down">売価を変更します<br>${priceLines(p, ch)}</div>`;
+  h += `<div class="actions"><button class="btn sub" data-act="close">戻る</button><button class="btn" id="okPrice">${keep ? '据え置きにする' : '保存する'}</button></div>`;
   openModal(h);
   $('#okPrice').onclick = async () => {
     await run(async () => {
