@@ -105,6 +105,17 @@ table.prices input { width: 84px; padding: 8px 6px; border: 1px solid var(--line
 .radio { display: block; padding: 10px; border: 1px solid var(--line); border-radius: 10px; margin-top: 8px; }
 .radio input { margin-right: 8px; transform: scale(1.2); }
 
+/* 棚卸し */
+.stockrow { display: flex; align-items: center; gap: 8px; padding: 10px 0; border-top: 1px solid #eee; }
+.stockrow:first-child { border-top: 0; }
+.stockrow .nm { flex: 1; min-width: 0; }
+.stockrow .nm b { display: block; }
+.stockrow input { width: 76px; flex: 0 0 76px; padding: 10px 6px; border: 1px solid var(--line); border-radius: 8px; text-align: right; font-size: 18px; }
+.stockrow input.has { border-color: var(--main); background: var(--main-l); font-weight: 700; }
+.stockrow .amt { flex: 0 0 88px; text-align: right; font-weight: 700; }
+.stockbar { position: sticky; bottom: calc(64px + env(safe-area-inset-bottom)); background: var(--main); color: #fff; border-radius: 12px; padding: 10px 12px; margin-top: 10px; z-index: 4; }
+.stockbar .big { font-size: 22px; font-weight: 700; }
+.stockbar .btn { background: #fff; color: var(--main); }
 .toast { position: fixed; left: 50%; top: 64px; transform: translateX(-50%); background: #222; color: #fff; padding: 10px 16px; border-radius: 10px; z-index: 30; font-size: 15px; max-width: 90vw; }
 .toast.err { background: var(--red); }
 .empty { text-align: center; color: var(--sub); padding: 30px 0; }

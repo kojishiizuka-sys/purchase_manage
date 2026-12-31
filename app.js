@@ -1,7 +1,7 @@
 /* 仕入れ・売価 アプリ本体 */
 'use strict';
 
-const VERSION = '1.3.0';
+const VERSION = '1.4.0';
 const LS = {
   get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* 保存できなくても動く */ } }
@@ -153,6 +153,7 @@ function render() {
   if (tab === 'review') renderReview();
   if (tab === 'history') renderHistory();
   if (tab === 'products') renderProducts();
+  if (tab === 'stock') renderStock();
 }
 function renderWarn() {
   const w = $('#warn');
@@ -1045,6 +1046,136 @@ function openNewSupplier() {
       renderCalc(); toast(r.dup ? '同じ名前の仕入先がありました' : '追加しました'); });
   };
 }
+
+/* ---------------- 棚卸しタブ ---------------- */
+// 数えている途中の袋数は端末に残す（画面を閉じても消えない）。「保存」で台帳の「棚卸」シートに残す
+const STK = Object.assign({ d: today(), q: {}, u: {}, query: '', only: false, all: false }, LS.get('shiire-stock-draft', {}));
+STK.query = ''; STK.only = false;
+const saveDraft = () => LS.set('shiire-stock-draft', { d: STK.d, q: STK.q, u: STK.u, all: STK.all, loaded: STK.loaded });
+/** 棚卸日までの最新の仕入れの1袋の原価（税込・諸経費込み）。記録がなければ手入力の単価 */
+function stockPrice(p) {
+  const e = prevEntry(p.code, STK.d);
+  if (e) return { u: e.b, pd: e.d, ex: e.ex || 0, from: e };
+  const m = numIn(STK.u[p.code]);
+  return m > 0 ? { u: m, pd: '', ex: 0, manual: true } : null;
+}
+function stockList() {
+  const since = addDays(STK.d, -730), recent = {};
+  D.entries.forEach(e => { if (e.d >= since && e.d <= STK.d) recent[e.c] = true; });
+  const q = norm(STK.query);
+  let list = D.products.filter(p => STK.all || onSale(p) || recent[p.code] || numIn(STK.q[p.code]) > 0);
+  if (q) list = list.filter(p => norm(p.name).includes(q));
+  if (STK.only) list = list.filter(p => numIn(STK.q[p.code]) > 0);
+  return list.sort((a, b) => (onSale(b) - onSale(a)) || a.name.localeCompare(b.name, 'ja'));
+}
+function stockTotals() {
+  let total = 0, ex = 0, bags = 0, n = 0, noPrice = 0;
+  D.products.forEach(p => {
+    const q = numIn(STK.q[p.code]); if (!(q > 0)) return;
+    const pr = stockPrice(p); n++; bags += q;
+    if (!pr) { noPrice++; return; }
+    total += q * pr.u;
+    ex += q * ((pr.u - pr.ex) / (1 + cfg().rate) + pr.ex / 1.1);
+  });
+  return { total, ex, bags, n, noPrice };
+}
+const savedStock = () => (D.stock || []).filter(x => x.d === STK.d);
+function renderStock() {
+  const saved = savedStock();
+  // その日の保存分があり、端末に下書きがないときは、保存分を読み込む
+  if (STK.loaded !== STK.d) {
+    STK.loaded = STK.d;
+    if (saved.length && !Object.keys(STK.q).some(k => numIn(STK.q[k]) > 0)) saved.forEach(x => { STK.q[x.c] = String(x.q); });
+    saveDraft();
+  }
+  const dates = [...new Set((D.stock || []).map(x => x.d))].sort().reverse();
+  let h = `<div class="card"><div class="row">
+      <div><label class="f">棚卸日</label><input class="t" type="date" id="kD" value="${esc(STK.d)}"></div>
+      <div><label class="f">商品名で絞り込み</label><input class="t" id="kQ" value="${esc(STK.query)}" placeholder="例：魚沼"></div></div>
+    <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:6px">
+      <button class="btn sub small" style="flex:0 0 auto" data-act="kOnly">${STK.only ? 'すべて表示' : '入れた商品だけ表示'}</button>
+      <button class="btn sub small" style="flex:0 0 auto" data-act="kAll">${STK.all ? '販売中・最近仕入れた商品だけ' : '全部の商品を出す'}</button>
+      <button class="btn sub small" style="flex:0 0 auto" data-act="kClear">袋数をすべて消す</button></div>
+    <div class="muted" style="margin-top:6px">単価は、棚卸日までの最新の仕入れの1袋の原価（税込・送料などの諸経費込み）です。端数は小数で入れます（15kg＝0.5袋）。${saved.length ? `<br>この日の棚卸しは保存済みです（${saved.length}品目）。` : ''}${dates.length ? '<br>保存済みの棚卸日：' + dates.slice(0, 4).map(d => `<button class="linkbtn" data-kdate="${d}">${d}</button>`).join('　') : ''}</div></div>
+    <div class="card" id="kList"></div><div class="stockbar" id="kBar"></div>`;
+  $('#tab-stock').innerHTML = h;
+  renderStockList(); renderStockBar();
+}
+function renderStockList() {
+  const box = $('#kList'); if (!box) return;
+  const list = stockList();
+  box.innerHTML = list.length ? list.map(p => {
+    const pr = stockPrice(p), q = STK.q[p.code] || '', qn = numIn(q);
+    const price = pr && !pr.manual ? `1袋 ${yen(pr.u)}（${esc(pr.pd.slice(5).replace('-', '/'))} 仕入）`
+      : `<span class="lo">仕入れの記録なし</span> 単価 <input data-ku="${esc(p.code)}" inputmode="numeric" value="${esc(STK.u[p.code] || '')}" style="width:80px;flex:none;font-size:14px;padding:4px" placeholder="円/袋">`;
+    return `<div class="stockrow"><div class="nm"><b>${esc(p.name)}</b><span class="muted">${price}</span></div>
+      <input data-kq="${esc(p.code)}" class="${qn > 0 ? 'has' : ''}" inputmode="decimal" value="${esc(q)}" placeholder="袋">
+      <div class="amt" id="ka-${esc(p.code)}">${qn > 0 && pr ? yen(qn * pr.u) : ''}</div></div>`;
+  }).join('') : '<div class="empty">該当する商品がありません</div>';
+}
+function renderStockBar() {
+  const bar = $('#kBar'); if (!bar) return;
+  const t = stockTotals();
+  bar.innerHTML = `<div class="row"><div><div style="font-size:13px;opacity:.9">合計（税込）${t.n}品目・${fmt(t.bags)}袋</div><div class="big">${yen(t.total)}</div>
+    <div style="font-size:12px;opacity:.9">税抜の目安 ${yen(t.ex)}${t.noPrice ? `　<b>単価なし ${t.noPrice}品目</b>` : ''}</div></div>
+    <div style="flex:0 0 auto;display:flex;flex-direction:column;gap:6px"><button class="btn small" data-act="kSave">保存</button><button class="btn small" data-act="kCopy">コピー</button></div></div>`;
+}
+function stockItems() {
+  return D.products.filter(p => numIn(STK.q[p.code]) > 0).sort((a, b) => a.name.localeCompare(b.name, 'ja'))
+    .map(p => { const pr = stockPrice(p), q = numIn(STK.q[p.code]); return { p, q, pr, a: pr ? q * pr.u : null }; });
+}
+function stockText() {
+  const t = stockTotals();
+  return [`棚卸し ${STK.d}`, ...stockItems().map(x => `${x.p.name}　${fmt(x.q)}袋 × ${x.pr ? yen(x.pr.u) : '単価なし'} ＝ ${x.a != null ? yen(x.a) : '—'}`),
+    `合計（税込）${yen(t.total)}　${t.n}品目・${fmt(t.bags)}袋`, `税抜の目安 ${yen(t.ex)}`].join('\n');
+}
+function confirmStock() {
+  const items = stockItems(), t = stockTotals();
+  if (!items.length) { toast('袋数を入れた商品がありません', true); return; }
+  const saved = savedStock();
+  openModal(`<h2>${esc(STK.d)} の棚卸しを保存しますか？</h2>
+    <p>${t.n}品目・${fmt(t.bags)}袋　合計（税込）<b>${yen(t.total)}</b></p>
+    ${t.noPrice ? `<div class="alert up">単価がない商品が ${t.noPrice}品目あります（金額は空欄で保存します）</div>` : ''}
+    ${saved.length ? `<div class="alert same">この日の保存分（${saved.length}品目）を、今の内容で置き換えます</div>` : ''}
+    <div class="actions"><button class="btn sub" data-act="close">戻る</button><button class="btn" id="okStock">保存する</button></div>`);
+  $('#okStock').onclick = () => run(async () => {
+    await api('saveStock', { d: STK.d, items: items.map(x => ({ c: x.p.code, q: x.q, u: x.pr ? x.pr.u : null, pd: x.pr ? x.pr.pd : '' })) });
+    closeModal(); toast('保存しました（スプレッドシートの「棚卸」シート）'); renderStock();
+  });
+}
+document.addEventListener('input', ev => {
+  const t = ev.target; if (tab !== 'stock') return;
+  if (t.id === 'kQ') { STK.query = t.value; renderStockList(); return; }
+  const c = t.dataset.kq || t.dataset.ku; if (!c) return;
+  if (t.dataset.kq) { if (t.value === '') delete STK.q[c]; else STK.q[c] = t.value; t.classList.toggle('has', numIn(t.value) > 0); }
+  else STK.u[c] = t.value;
+  saveDraft();
+  const p = prod(c), pr = stockPrice(p), q = numIn(STK.q[c]), el = document.getElementById('ka-' + c);
+  if (el) el.textContent = q > 0 && pr ? yen(q * pr.u) : '';
+  renderStockBar();
+});
+document.addEventListener('change', ev => {
+  if (ev.target.id === 'kD') { STK.d = ev.target.value || today(); STK.q = {}; STK.loaded = ''; saveDraft(); renderStock(); }
+});
+document.addEventListener('click', ev => {
+  const t = ev.target.closest('button'); if (!t || tab !== 'stock') return;
+  if (t.dataset.kdate) { STK.d = t.dataset.kdate; STK.q = {}; STK.loaded = ''; saveDraft(); renderStock(); return; }
+  switch (t.dataset.act) {
+    case 'kOnly': STK.only = !STK.only; renderStock(); break;
+    case 'kAll': STK.all = !STK.all; saveDraft(); renderStock(); break;
+    case 'kClear':
+      openModal(`<h2>袋数をすべて消しますか？</h2><p class="muted">端末の入力中の袋数を消します。保存済みの棚卸しは消えません。</p><div class="actions"><button class="btn sub" data-act="close">戻る</button><button class="btn danger" id="okKClear">消す</button></div>`);
+      $('#okKClear').onclick = () => { STK.q = {}; saveDraft(); closeModal(); renderStock(); };
+      break;
+    case 'kSave': confirmStock(); break;
+    case 'kCopy': {
+      const txt = stockText();
+      (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(() => toast('コピーしました'))
+        .catch(() => openModal(`<h2>棚卸しのテキスト</h2><textarea class="t" rows="14" readonly>${esc(txt)}</textarea><div class="actions"><button class="btn" data-act="close">閉じる</button></div>`));
+      break;
+    }
+  }
+});
 
 /* ---------------- モーダル・設定 ---------------- */
 function openModal(html) { $('#modalBody').innerHTML = html; $('#modal').hidden = false; }
